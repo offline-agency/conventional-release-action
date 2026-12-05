@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test tools
+        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+      - name: Run the suite with 100% coverage
+        env:
+          REQUIRE_YAML: "1"
+        run: |
+          python -m coverage run -m unittest discover -s tests -t . -v
+          python -m coverage report
+
+  runtime-compatibility:
+    name: Release script on Python 3.9
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+      - run: python -I -c "import runpy; runpy.run_path('scripts/release.py', run_name='check')"
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint 1.7.12
+        run: |
+          curl -sSfL -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum -c -
+          tar -xzf actionlint.tar.gz actionlint
+      - name: Lint workflows, the example and the guard script
+        run: |
+          ./actionlint -color .github/workflows/*.yml examples/*.yml
+          shellcheck scripts/guard.sh
+
+  # The public step, exactly as consumers call it. These jobs only run where the
+  # action must not publish, or in dry-run mode with a read-only token.
+  action-skips:
+    name: Action skips pull requests and tag pushes
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: release
+        uses: ./
+      - name: Assert that nothing was checked out or published
+        env:
+          RESULT: ${{ steps.release.outputs.result }}
+          MESSAGE: ${{ steps.release.outputs.message }}
+        run: |
+          echo "$RESULT: $MESSAGE"
+          test "$RESULT" = skipped
+          test ! -e .conventional-release
+
+  action-dry-run:
+    name: Action runs end to end in dry-run mode
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: action
+      - id: release
+        uses: ./action
+        with:
+          dry-run: "true"
+      - name: Assert the reserved checkout and the computed result
+        env:
+          RESULT: ${{ steps.release.outputs.result }}
+          TAG: ${{ steps.release.outputs.tag }}
+          MESSAGE: ${{ steps.release.outputs.message }}
+        run: |
+          echo "$RESULT ${TAG:-<none>}: $MESSAGE"
+          case "$RESULT" in dry-run|no-release|manual-tag|superseded) ;; *) exit 1 ;; esac
+          test "$(git -C .conventional-release rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C .conventional-release rev-parse --is-shallow-repository)" = false
+          git -C .conventional-release rev-parse --verify "refs/remotes/origin/${{ github.event.repository.default_branch }}"
+          if [ "$RESULT" = dry-run ]; then
+            test -z "$(git -C .conventional-release tag --list "$TAG")"
+          fi
+
+  distribution:
+    name: Published bundle contains the declared scripts
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the tree GitHub serves for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir bundle
+          gh api "repos/${{ github.repository }}/tarball/$SHA" > bundle.tgz
+          tar -xzf bundle.tgz -C bundle --strip-components=1
+      - name: Check every path referenced through GITHUB_ACTION_PATH
+        working-directory: bundle
+        run: |
+          test -f action.yml
+          paths=$(grep -o 'GITHUB_ACTION_PATH/[A-Za-z0-9_./-]*' action.yml | sed 's|^GITHUB_ACTION_PATH/||' | sort -u)
+          test -n "$paths"
+          for path in $paths; do
+            test -f "$path" || { echo "::error::missing $path"; exit 1; }
+            echo "found $path"
+          done
+          bash -n scripts/guard.sh
+          python3 -I -m py_compile scripts/release.py

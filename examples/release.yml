@@ -1,0 +1,40 @@
+# Copy to .github/workflows/ci.yml and replace the test job with your own checks.
+# Works for PHP, Node.js or any other stack, in public and private repositories.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Every job is read-only unless it says otherwise.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the test suite
+        run: echo "Replace with composer test, npm test, make test, ..."
+
+  release:
+    # Publish only after every required check has passed.
+    needs: [test]
+    # Only a push to the default branch can publish. Pull requests and tag pushes skip this job.
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The only job that can write: it pushes the version tag and creates the release.
+    permissions:
+      contents: write
+    # One publication at a time per repository. A queued run waits instead of being cancelled
+    # mid-publication; the action itself skips runs that a newer release has superseded.
+    concurrency:
+      group: conventional-release-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: offline-agency/conventional-release-action@v1

@@ -1,0 +1,67 @@
+name: Offline Agency Conventional Release
+description: Tag the tested default-branch commit and publish a GitHub Release with the SemVer version derived from Conventional Commits.
+author: Offline Agency
+
+branding:
+  icon: tag
+  color: blue
+
+inputs:
+  token:
+    description: "Token used to fetch the repository, push the version tag and create the release. The job needs `contents: write`."
+    required: false
+    default: ${{ github.token }}
+  dry-run:
+    description: Compute and report the next version without pushing a tag or creating a release.
+    required: false
+    default: "false"
+
+outputs:
+  result:
+    description: "One of: released, already-released, no-release, superseded, not-on-branch, manual-tag, skipped, dry-run."
+    value: ${{ steps.release.outputs.result || steps.guard.outputs.result }}
+  tag:
+    description: The version tag that was published, would be published, or blocked publication. Empty when not applicable.
+    value: ${{ steps.release.outputs.tag }}
+  message:
+    description: Human-readable summary of the outcome.
+    value: ${{ steps.release.outputs.message || steps.guard.outputs.message }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the event and runner
+      id: guard
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        GIT_REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        EVENT_DELETED: ${{ github.event.deleted }}
+        RUNNER_OS_NAME: ${{ runner.os }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/guard.sh"
+
+    - name: Check out the tested commit with its full history and tags
+      if: steps.guard.outputs.proceed == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ github.repository }}
+        ref: ${{ github.sha }}
+        token: ${{ inputs.token }}
+        path: .conventional-release
+        fetch-depth: 0
+        persist-credentials: true
+        lfs: false
+        submodules: false
+        show-progress: false
+
+    - name: Publish the release
+      id: release
+      if: steps.guard.outputs.proceed == 'true'
+      shell: bash
+      working-directory: ${{ github.workspace }}/.conventional-release
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        RELEASE_BRANCH: ${{ github.event.repository.default_branch }}
+        RELEASE_DRY_RUN: ${{ inputs.dry-run }}
+      run: python3 -I "$GITHUB_ACTION_PATH/scripts/release.py"
