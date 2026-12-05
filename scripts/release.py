@@ -29,6 +29,9 @@ PATCH_TYPES = {"fix", "perf", "refactor", "revert"}
 # implementation can be completed by the other during the transition.
 MARKER = "Release-Workflow: Offline Agency Conventional Commits"
 TRANSIENT = {408, 429, 500, 502, 503, 504}
+# URLError covers DNS and connection failures; TimeoutError covers a response
+# that stops arriving after the request was sent.
+NETWORK = (URLError, TimeoutError)
 BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
 
 
@@ -119,7 +122,7 @@ class Releases:
             except HTTPError as error:
                 if error.code not in TRANSIENT or attempt >= self.attempts:
                     raise
-            except URLError:
+            except NETWORK:
                 if attempt >= self.attempts:
                     raise
             self.wait(2 ** attempt)
@@ -149,10 +152,10 @@ class Releases:
                 "generate_release_notes": True,
                 "make_latest": "true" if latest else "false",
             })
-        except HTTPError as error:
-            # A timeout or 5xx may hide a release that GitHub created anyway, and
-            # 422 means one already exists. Either way, check before giving up.
-            if error.code != 422 and error.code not in TRANSIENT:
+        except NETWORK as error:
+            # A lost response, a timeout or a 5xx may hide a release that GitHub
+            # created anyway, and 422 means one already exists. Check before giving up.
+            if isinstance(error, HTTPError) and error.code != 422 and error.code not in TRANSIENT:
                 raise
             if not self.published(tag):
                 raise
@@ -226,7 +229,7 @@ def main(environ):
     dry_run = environ.get("RELEASE_DRY_RUN", "false").lower() == "true"
     try:
         outcome = run(environ["GITHUB_SHA"], environ["RELEASE_BRANCH"], releases, dry_run)
-    except (ValueError, subprocess.CalledProcessError, URLError) as error:
+    except (ValueError, subprocess.CalledProcessError, *NETWORK) as error:
         return f"Release failed: {describe(error)}"
     print(outcome.message)
     write_outputs(outcome, environ)

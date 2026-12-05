@@ -212,6 +212,10 @@ python3 -m coverage report   # fails below 100%
 The tests create real temporary Git repositories and simulate the GitHub Releases API. They need Python 3.11+ and Git.
 The action itself runs on Python 3.9+.
 
+`tests/test_blind.py` is a black-box suite written by a separate agent that saw only this README and
+[`tests/BLIND_CONTRACT.md`](tests/BLIND_CONTRACT.md), never the implementation. Keep it passing. When the
+documented behaviour changes, regenerate it from the updated documents instead of editing it to match the code.
+
 ## License
 
 [MIT](LICENSE) © Offline Agency S.r.l.

@@ -254,6 +254,22 @@ class Publication(GitCase):
         self.assertEqual(self.outcome().result, "released")
         self.assertIn("v0.0.1", self.releases)
 
+    def test_lost_response_after_creation_is_reported_as_published(self):
+        for error in (URLError("response lost"), TimeoutError("read timed out")):
+            with self.subTest(error=type(error).__name__):
+                self.commit(f"fix: {type(error).__name__}")
+                self.fail_post = lambda path, error=error: error
+                self.create_despite_failure = True
+                self.assertEqual(self.outcome().result, "released")
+
+    def test_read_timeout_on_lookup_is_retried(self):
+        self.commit("fix: ship")
+        self.fail_get = lambda path: TimeoutError("read timed out")
+        with self.assertRaises(TimeoutError):
+            self.publish()
+        self.assertEqual(self.gets, 3)
+        self.assertFalse(self.posts)
+
     def test_concurrent_creation_returns_422(self):
         self.commit("fix: ship")
         self.fail_post = lambda path: http_error(path, 422)
@@ -440,6 +456,12 @@ class Entrypoint(GitCase):
         self.assertIn("HTTP 403", error)
         self.assertIn("contents: write", error)
         self.assertFalse((self.root / "output").exists())
+
+    def test_timeouts_are_reported_without_a_traceback(self):
+        self.commit("fix: ship")
+        self.fail_get = lambda path: TimeoutError("read timed out")
+        with patch.object(release, "Releases", return_value=self.api):
+            self.assertEqual(release.main(self.environ()), "Release failed: read timed out")
 
     def test_validation_errors_are_reported(self):
         self.commit("fix: ship")
