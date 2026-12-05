@@ -41,15 +41,35 @@ jobs:
 
   runtime-compatibility:
     name: Release script on Python 3.9
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 no longer ships Python 3.9, the oldest version the action supports.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          path: action
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.9"
-      - run: python -I -c "import runpy; runpy.run_path('scripts/release.py', run_name='check')"
+      - name: Compute a version in a real repository without network access
+        env:
+          GITHUB_API_URL: https://api.invalid
+          GITHUB_REPOSITORY: owner/demo
+          GH_TOKEN: unused
+          RELEASE_BRANCH: main
+          RELEASE_DRY_RUN: "true"
+        run: |
+          python --version
+          git init -q --bare -b main origin.git
+          git clone -q origin.git demo
+          cd demo
+          git -c user.name=ci -c user.email=ci@example.test commit -q --allow-empty -m "fix: one"
+          git -c user.name=ci -c user.email=ci@example.test commit -q --allow-empty -m "feat(api): two"
+          git push -q origin HEAD:main
+          git fetch -q origin
+          output=$(GITHUB_SHA=$(git rev-parse HEAD) python -I ../action/scripts/release.py)
+          echo "$output"
+          test "$output" = "Would publish v0.1.0."
 
   lint:
     runs-on: ubuntu-latest
